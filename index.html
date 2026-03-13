@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Cyber-Grid Wave Generator</title>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            font-family: 'Courier New', monospace;
+            background: #050505;
+            color: #00ffcc;
+        }
+        #canvas-container { width: 100vw; height: 100vh; }
+        
+        #controls {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            background: rgba(10, 10, 25, 0.85);
+            padding: 20px;
+            border-radius: 0;
+            border: 1px solid #00ffcc;
+            box-shadow: 0 0 15px rgba(0, 255, 204, 0.3);
+            max-width: 280px;
+            backdrop-filter: blur(5px);
+        }
+        h2 { margin-top: 0; color: #00ffcc; font-size: 16px; text-transform: uppercase; letter-spacing: 2px; }
+        .control-group { margin-bottom: 12px; }
+        label { display: block; margin-bottom: 5px; font-size: 11px; font-weight: bold; }
+        input[type="range"] { 
+            width: 100%; 
+            accent-color: #ff00ff;
+            background: #222;
+        }
+        .value-display { float: right; color: #ff00ff; }
+        
+        button {
+            width: 100%;
+            padding: 8px;
+            background: transparent;
+            color: #00ffcc;
+            border: 1px solid #00ffcc;
+            cursor: pointer;
+            font-size: 12px;
+            font-weight: bold;
+            margin-top: 8px;
+            transition: all 0.3s;
+        }
+        button:hover { background: #00ffcc; color: #000; box-shadow: 0 0 10px #00ffcc; }
+        
+        #audio-section {
+            margin-top: 15px;
+            padding-top: 15px;
+            border-top: 1px dashed #00ffcc;
+        }
+        #info {
+            position: absolute;
+            bottom: 20px;
+            right: 20px;
+            color: #00ffcc;
+            font-size: 10px;
+            text-transform: uppercase;
+        }
+    </style>
+</head>
+<body>
+    <div id="canvas-container"></div>
+    
+    <div id="controls">
+        <h2>System Parameters</h2>
+        <div class="control-group">
+            <label>Wave Scale <span class="value-display" id="scale-value">60</span></label>
+            <input type="range" id="scale" min="10" max="200" value="60">
+        </div>
+        <div class="control-group">
+            <label>Signal Power <span class="value-display" id="amplitude-value">20</span></label>
+            <input type="range" id="amplitude" min="1" max="60" value="20">
+        </div>
+        <div class="control-group">
+            <label>Noise Layers <span class="value-display" id="octaves-value">3</span></label>
+            <input type="range" id="octaves" min="1" max="8" value="3">
+        </div>
+        <div class="control-group">
+            <label>Data Seed <span class="value-display" id="seed-value">42</span></label>
+            <input type="range" id="seed" min="1" max="9999" value="42">
+        </div>
+
+        <button id="regenerate">Re-Sync Signal</button>
+        
+        <div id="audio-section">
+            <h2>Oscillator Sync</h2>
+            <button id="playSound" style="border-color: #ff00ff; color: #ff00ff;">Init Sonic Pulse</button>
+            <button id="stopSound">Kill Signal</button>
+        </div>
+    </div>
+
+    <div id="info">Terminal Linked • Perlin Protocol Active</div>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script>
+        // Perlin Noise Logic (Same as your original but renamed/cleaned for brevity)
+        class NoiseGen {
+            constructor(seed) {
+                this.seed = seed;
+                this.p = new Uint8Array(512);
+                const lookup = Array.from({length: 256}, (_, i) => i);
+                for (let i = 255; i > 0; i--) {
+                    const r = Math.floor(this.sRand() * (i + 1));
+                    [lookup[i], lookup[r]] = [lookup[r], lookup[i]];
+                }
+                for (let i = 0; i < 512; i++) this.p[i] = lookup[i & 255];
+            }
+            sRand() {
+                const x = Math.sin(this.seed++) * 10000;
+                return x - Math.floor(x);
+            }
+            fade(t) { return t * t * t * (t * (t * 6 - 15) + 10); }
+            lerp(t, a, b) { return a + t * (b - a); }
+            grad(h, x, y) {
+                const h_ = h & 15, u = h_ < 8 ? x : y, v = h_ < 4 ? y : h_ === 12 || h_ === 14 ? x : 0;
+                return ((h_ & 1) === 0 ? u : -u) + ((h_ & 2) === 0 ? v : -v);
+            }
+            noise(x, y) {
+                const X = Math.floor(x) & 255, Y = Math.floor(y) & 255;
+                x -= Math.floor(x); y -= Math.floor(y);
+                const u = this.fade(x), v = this.fade(y);
+                const a = this.p[X]+Y, aa = this.p[a], ab = this.p[a+1], b = this.p[X+1]+Y, ba = this.p[b], bb = this.p[b+1];
+                return this.lerp(v, this.lerp(u, this.grad(this.p[aa],x,y), this.grad(this.p[ba],x-1,y)),
+                                    this.lerp(u, this.grad(this.p[ab],x,y-1), this.grad(this.p[bb],x-1,y-1)));
+            }
+            octave(x, y, oct, pers, lacu) {
+                let total = 0, freq = 1, amp = 1, max = 0;
+                for(let i=0; i<oct; i++){
+                    total += this.noise(x*freq, y*freq)*amp;
+                    max += amp; amp *= pers; freq *= lacu;
+                }
+                return total/max;
+            }
+        }
+
+        let scene, camera, renderer, mesh, noise;
+        const params = { scale: 60, amplitude: 20, octaves: 3, seed: 42, res: 80 };
+
+        function init() {
+            scene = new THREE.Scene();
+            scene.fog = new THREE.Fog(0x050505, 10, 150);
+            
+            camera = new THREE.PerspectiveCamera(75, window.innerWidth/window.innerHeight, 0.1, 1000);
+            camera.position.set(0, 30, 60);
+
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            document.getElementById('canvas-container').appendChild(renderer.domElement);
+
+            const pointLight = new THREE.PointLight(0xff00ff, 2, 100);
+            pointLight.position.set(0, 20, 10);
+            scene.add(pointLight);
+
+            buildMesh();
+            animate();
+        }
+
+        function buildMesh() {
+            if (mesh) scene.remove(mesh);
+            noise = new NoiseGen(params.seed);
+            
+            // Design Change: Cylindrical "Data Tunnel" instead of a Plane
+            const geometry = new THREE.CylinderGeometry(40, 40, 120, params.res, params.res, true);
+            const pos = geometry.attributes.position;
+            
+            for (let i = 0; i < pos.count; i++) {
+                const x = pos.getX(i);
+                const y = pos.getY(i);
+                const z = pos.getZ(i);
+                
+                // Add noise to the radius
+                const n = noise.octave(x/params.scale, y/params.scale, params.octaves, 0.5, 2.0);
+                const offset = n * params.amplitude;
+                
+                // Displace vertices outward based on noise
+                const angle = Math.atan2(z, x);
+                pos.setX(i, x + Math.cos(angle) * offset);
+                pos.setZ(i, z + Math.sin(angle) * offset);
+            }
+
+            const material = new THREE.MeshBasicMaterial({
+                color: 0x00ffcc,
+                wireframe: true,
+                transparent: true,
+                opacity: 0.4
+            });
+
+            mesh = new THREE.Mesh(geometry, material);
+            mesh.rotation.x = Math.PI / 2;
+            scene.add(mesh);
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            if(mesh) {
+                mesh.rotation.y += 0.002; // Slow rotation of the tunnel
+            }
+            renderer.render(scene, camera);
+        }
+
+        // Logic for UI and Audio (Condensed for the new design)
+        document.getElementById('scale').oninput = (e) => { 
+            params.scale = e.target.value; 
+            document.getElementById('scale-value').innerText = params.scale;
+        };
+        document.getElementById('amplitude').oninput = (e) => { 
+            params.amplitude = e.target.value; 
+            document.getElementById('amplitude-value').innerText = params.amplitude;
+        };
+        document.getElementById('regenerate').onclick = buildMesh;
+
+        // Simple Audio Start/Stop
+        let ctx, osc;
+        document.getElementById('playSound').onclick = () => {
+            if(!ctx) ctx = new AudioContext();
+            if(osc) osc.stop();
+            osc = ctx.createOscillator();
+            const gain = ctx.createGain();
+            osc.type = 'sawtooth';
+            osc.frequency.value = 55 + (params.amplitude * 2);
+            gain.gain.setValueAtTime(0.1, ctx.currentTime);
+            osc.connect(gain);
+            gain.connect(ctx.destination);
+            osc.start();
+        };
+        document.getElementById('stopSound').onclick = () => osc?.stop();
+
+        window.onresize = () => {
+            camera.aspect = window.innerWidth/window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        };
+
+        init();
+    </script>
+</body>
+</html>
